@@ -1,3 +1,4 @@
 /target
 /data/blocs/*.bin
 /data/blocs-mois/*.bin
+/.cargo/
