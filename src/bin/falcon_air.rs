@@ -209,8 +209,10 @@ fn build_trace(items: &[(Inst, Wit)], tamper: Option<&dyn Fn(&mut [Vec<B>])>) ->
 
 // ---------------------------------------------------------------- AIR
 
-/// Ablation (controle de la loi 1) : SANS_BORNE_U=1 retire la decomposition de U.
-fn no_urange() -> bool { std::env::var("SANS_BORNE_U").is_ok() }
+/// Ablation (controle de la loi 1) : `cargo run --release --features sans_borne_u --bin falcon_air`
+/// retire la decomposition de U. Option de COMPILATION et non variable d'environnement : un verifieur
+/// lance avec une variable d'environnement aurait accepte une contrefacon totale (releve par la relecture).
+const fn no_urange() -> bool { cfg!(feature = "sans_borne_u") }
 
 #[derive(Clone)]
 struct Pub { h: Vec<Vec<B>>, c: Vec<Vec<B>> } // par signature, indice = degre
@@ -403,6 +405,17 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let quick = args.iter().any(|a| a == "quick");
     println!("threads rayon: {}", rayon::current_num_threads());
+    // SEUL_K=k : mesure seule (3 preuves honnetes de k signatures), pour l'etude de passage a l'echelle
+    if let Ok(k) = std::env::var("SEUL_K") {
+        let k: usize = k.parse().unwrap();
+        let ss: Vec<Sample> = (0..k as u64).into_par_iter().map(sample).collect();
+        let items: Vec<(Inst, Wit)> = ss.iter().map(|s| { let i = instance(&s.vk, &s.sig, &s.msg); let w = witness(&i); (i, w) }).collect();
+        let p = pub_of(&items.iter().map(|x| x.0.clone()).collect::<Vec<_>>());
+        let mut ts: Vec<f64> = (0..3).map(|_| { let o = prove_verify(&items, p.clone(), None); assert!(o.ok); o.prove_ms }).collect();
+        ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!("SEUL_K={k} preuve mediane {:.0} ms, {:.2} ms/signature", ts[1], ts[1] / k as f64);
+        return;
+    }
 
     // 1. second chemin : temoin entier + norme == verdict de fn-dsa, sur signatures valides et alterees
     let n2 = if quick { 20 } else { 200 };

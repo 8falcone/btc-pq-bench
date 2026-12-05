@@ -244,3 +244,80 @@ Lecture :
 3. **Controle de degre en debogage** : winterfell exige en debogage que le degre reel de chaque contrainte egale le degre declare. Certaines colonnes de bits sont identiquement nulles (bits hauts de la marge et de U), donc de degre reel 0 : le controle echoue sur la trace honnete. C'est un controle d'egalite propre au mode debogage ; les degres declares restent des bornes superieures, et la validation ligne a ligne de la trace, faite avant, passe. Les mesures sont en `--release`.
 4. **Premier cas d) mal isole** : la premiere version decalait s1 sans recalculer ses bits ni la marge ; elle etait rejetee par la borne de s1, pas par celle de U. L'ablation l'a montre (cas d) toujours rejete sans borne de U). Corrige (`tamper_s1u`), puis ablation rejouee : accepte sans la borne, rejete avec.
 5. **Compromis** : SHAKE256 hors du circuit ; cle publique (pas cachee) ; bornes par decomposition en bits (un argument de recherche de type LogUp les diviserait sans doute par 3 a 5, non mesure) ; blowup 8 garde pour comparer au cycle 2 alors que le degre 2 permettrait 4 ; un lot de 7 041 signatures en une seule preuve demanderait 3,6 M lignes x 113 colonnes x 8 (LDE), soit ~26 Go : hors de portee de cette VM sans recursion ni decoupage en lots.
+
+## Cycle 3, controle de securite du circuit (05/12/2026)
+
+### 1. Le point alpha est tire apres l'engagement (Fiat-Shamir) : VERIFIE dans le code
+
+Lu dans `winter-verifier-0.13.1/src/lib.rs` :
+- ligne 100 et 101 : la graine du tirage est le contexte de la preuve **plus les entrees publiques** (`pub_inputs.to_elements()`, donc tous les coefficients de h et c) ;
+- ligne 175 : le tirage est reensemence avec l'engagement (racine de Merkle) de la trace principale ;
+- ligne 180 : alpha est tire **ensuite** (`get_aux_rand_elements`), dans l'extension quadratique (corps a ~2^128 elements).
+Le prouveur fait la meme suite (`winter-prover-0.13.1/src/lib.rs`, engagement de la trace principale puis tirage), mais c'est le verifieur qui recalcule alpha lui-meme : un alpha choisi par le prouveur donnerait des assertions auxiliaires fausses et la preuve tomberait.
+Un prouveur malveillant ne peut que **rejouer** des traces jusqu'a tomber sur un alpha favorable. Chaque essai reussit avec une probabilite <= 1023 / p^2, soit environ 2^-118 par signature et environ 2^-108 pour un lot de 256 (borne d'union). Ce terme est domine par la securite conjecturee du STARK (111 bits).
+
+### 2. Relecture de l'argument « V sans borne » : SAIN (demontre, deux relectures concordantes)
+
+Hypotheses : h_d et c_d entiers dans [0, q) (fournis par le verifieur), alpha tire comme ci-dessus.
+1. Les decompositions donnent, sur Z : |s1_i| <= 840 et |s2_i| <= 840, car a + b = 1680 avec a, b < 2^11 et 2^12 < p. Elles donnent aussi -2^21 <= U_i < 2^21.
+2. Le test en alpha force, sauf probabilite <= 1023 / p^2, l'egalite dans F_p[x] : S2*H + S1 - C - q*U - (x^512 + 1)*V = 0.
+3. Pour les degres k de 512 a 1023, seuls S2*H et le terme x^512 * V interviennent, donc V_(k-512) = (S2*H)_k dans F_p. Or (S2*H)_k est une somme d'au plus 512 produits bornes par 840 x 12288, donc un entier de valeur absolue < 5,3e9 < p / 2. **V est donc entierement determine et deja petit** : il n'a aucun degre de liberte a exploiter. Le coefficient V_511 vaut 0, car deg(S2*H) <= 1022.
+4. Pour k < 512 : (S2*H)_k + s1_k - c_k - q*U_k - V_k = 0 dans F_p, et chaque terme est borne en valeur absolue (5,3e9, 840, 12289, 2,6e10, 5,3e9), soit une somme < 4,2e10 < p / 2. L'egalite vaut donc sur Z.
+5. D'ou l'egalite S2*H + S1 - C = q*U + (x^512 + 1)*V dans Z[x], c'est-a-dire S1 = C - S2*H dans Z_q[x] / (x^512 + 1). Comme |s1_i| <= 840 < q / 2, S1 est le representant centre : c'est exactement le s1 du verifieur de reference.
+6. La norme cumulee est une somme d'entiers <= 2 x 512 x 840^2 < 7,3e8, et la marge tient sur 26 bits : l'egalite SQBETA = norme + marge vaut sur Z, donc norme <= SQBETA.
+
+Relecture independante par un sous-agent Opus, a qui on a donne le code et non cette conclusion : **meme verdict** sur V, sur les bornes, sur la disposition des lignes (derniere ligne couverte par g, remises a zero, coefficient de degre 0 lie par l'assertion principale) et sur alpha.
+**Relecture Fable 5 : non faite**, le quota Fable etait epuise ce jour-la (erreur 429). A refaire avant toute revendication publique.
+
+### 3. Points releves par la relecture, et suite donnee
+
+- **Faille operationnelle, corrigee** : l'interrupteur d'ablation `SANS_BORNE_U` etait une variable d'environnement lue **aussi par le verifieur**. Un verifieur lance avec cette variable aurait accepte une contrefacon totale (s2 = 0, s1 = 0, U = -c / q dans le corps). Il est desormais une option de compilation (`--features sans_borne_u`), absente par defaut. Le binaire normal ne peut plus l'activer.
+- **Hypothese a documenter** : la solidite exige que h et c soient des entiers de [0, q) fournis par le verifieur (h decode de la cle, c recalcule par SHAKE a partir du nonce public). Des elements de corps arbitraires casseraient l'etape 4. **Si la cle devient cachee** (architectures B, C, D de l'etape 2), h devient un temoin et il faut ajouter la borne 0 <= h_i < q dans le circuit (2 x 14 bits par coefficient, comptee dans le modele).
+- **Ecart d'enonce** : le circuit prouve l'existence d'un s2 court qui satisfait l'equation, et non l'existence d'une signature **encodable**. La crate exige en plus que le codage compresse tienne dans la taille fixe (`comp_decode`). Le langage prouve est donc un peu plus large que l'ensemble des signatures acceptees. Ce n'est pas exploitable sans resoudre SIS, puisque trouver un tel s2 court reste aussi dur que forger, mais il faut le dire.
+- Robustesse : `Air::new` panique (au lieu de rejeter) si le nombre de paires (h, c) ne correspond pas a la longueur de la trace. C'est un deni de service pour le processus verifieur, pas une acceptation. Ce n'est pas corrige dans ce prototype.
+
+### 4. Correction du cycle 2
+
+« 3,3 entrees par transaction » etait la **moyenne des rapports par bloc**, tiree vers le haut par quelques blocs de consolidation. Le rapport des sommes vaut 8 151 / 3 022 = **2,7**. Les calculs du cycle 2 (seuil, poids) utilisaient les totaux d'entrees et ne changent pas. Seule la phrase etait fausse.
+
+## Cycle 3, etape 2 : architectures de production de preuve (05/12/2026)
+
+Outil : `tools/archi.py` (`python3 -I tools/archi.py 112.16 0.69 > data/archi.md`). Sortie complete : `data/archi.md`.
+
+### Passage a l'echelle du prouveur (mesure, `SEUL_K=k RAYON_NUM_THREADS=t`)
+
+| fils | K = 64 (ms / signature) | K = 256 (ms / signature) |
+|---|---|---|
+| 1 | 74,5 | 112,2 |
+| 2 | 36,5 | 57,7 |
+| 4 | 19,1 | 32,3 |
+| 8 | 14,7 | 20,2 |
+
+- Acceleration 5,5 sur 8 fils a K = 256 (efficacite 0,69).
+- **Le cout par signature croit avec la taille du lot** (74 puis 112 ms.coeur de K = 64 a K = 256), plus vite que le facteur logarithmique de la FFT : effets de cache probables. Le modele prend 112 ms.coeur (K = 256). Un lot de 7 000 signatures n'a **pas** ete mesure et pourrait couter plus.
+
+### Echantillon de 20 blocs sur 20 mois (avril 2025 a novembre 2026)
+
+`data/blocs-mois/`, hauteurs 978856 - 4383 k (k = 1 a 20), liste et dates dans `index.txt`. Second chemin : nombre de transactions et poids des blocs 974473 et 904345 identiques a l'API mempool.space. 3 blocs ne sont pas pleins (0,65, 0,91 et 3,71 MWU) ; les modeles ne gardent que les 17 blocs pleins.
+- 2,3 entrees par transaction (rapport des sommes), contre 2,7 sur les blocs consecutifs.
+- Reutilisation des cles revelees, ponderee : meme transaction 21,1 % (18,1 % sur les consecutifs), **meme bloc 38,1 % (38,6 %)**. Le taux de 39 % tient donc dans le temps en moyenne ponderee, mais varie de 8 % a 98 % selon le bloc (mediane 26 %).
+- Le taux de 50 % (fenetre de 20 blocs consecutifs) **n'est pas testable** sur des blocs espaces d'un mois. Non reverifie.
+- Poids FN-DSA-512 median : 15,7 MWU sans dedup, 12,6 avec dedup meme bloc (consecutifs : 15,0 et 12,2). ML-DSA-44 : 33,4 MWU.
+
+### Quatre architectures (FN-DSA-512)
+
+Temoin restant par entree agregee : B 1 o ; C 107 o (nonce 40 o + empreinte hvk 64 o publics) ; D 140 o (nonce, hvk, engagement RPO de la cle 32 o) ; A cle revelee dedupliquee + nonce. Cellules : arithmetique mesuree (57 856) + borne de h cachee (EST, 14 336) + hachage (EST : Keccak-f a 63 000 cellules, 17 permutations pour B, 7 pour C ; RPO 5 000 pour D). Cout des cellules de hachage : x1 a x3,2 celui de l'arithmetique (rapport des deux AIR mesurees).
+
+Reponse a la question « hachage hors circuit » : **sorti du circuit, le hachage ne permet PAS de cacher la cle de facon standard.** c = HashToPoint(nonce, mu) et mu depend de hvk = SHAKE256(cle). Le noeud peut recalculer c s'il connait hvk (64 o) et le nonce (40 o), sans connaitre la cle. Mais il faut alors prouver hvk = SHAKE256(cle cachee), donc remettre 7 permutations dans le circuit (architecture C). Les deux seules facons de garder tout SHAKE dehors sont : reveler la cle (A, ne tient presque jamais sous 4 MWU), ou lier la cle par un engagement algebrique (D) en faisant confiance a un hvk declare dans la sortie, ce qui **sort du FN-DSA standard** et demande une analyse cryptographique non faite.
+
+### Lecture
+
+- Prouveur centralise : B tient sous 4 MWU dans tous les blocs pleins, avec 37 a 120 coeurs pour une preuve en 10 min et 370 a 1 200 pour 60 s. C (standard) divise le cout par 2 et tient dans 14 a 19 blocs sur 17 a 20. D coute 3 coeurs mais ne tient que dans 7 a 12 blocs et n'est pas standard.
+- Une seule preuve de 7 000 signatures avec Keccak demanderait de l'ordre de 8 milliards de cellules x 8 (LDE), soit plusieurs centaines de Go : sans recursion, le prouveur centralise devra lui aussi decouper en paquets.
+- **Paquets de 16 ou 64 en mempool : toujours perdants.** La preuve (90 a 105 ko) pese plus que les temoins qu'elle retire, pour toutes les architectures. A 256, le gain devient positif mais les paquets disponibles ne suffisent jamais a passer sous 4 MWU. A 1 024 (taille de preuve EXTRAPOLEE), seule B passe, dans 7 blocs sur 17 a 20. Sans recursion (absente de winterfell), l'agregation en mempool est inferieure au prouveur centralise.
+- Recursion, GPU : **non mesures**.
+
+### Echecs et compromis de l'etape
+
+- Relecture Fable du circuit impossible (quota epuise) ; remplacee provisoirement par une relecture Opus independante.
+- Article LaBRADOR Falcon (Aardal, Aranha, Boudgoust, Kolby, Takahashi, CRYPTO 2024, ePrint 2024/311) : reference **confirmee** sur la page ePrint, mais le PDF a renvoye 403 et le telechargement direct a ete refuse. Aucun chiffre de l'article n'est repris. A completer avec le PDF.
